@@ -858,6 +858,10 @@ function App() {
       {page !== "board" && (
         <footer>
           <img src="/neu.svg" /> <span>myneu · A little space to think.</span>
+          <div className="related-sites">
+            <a href="https://jothable.online">Jothable ↗</a>
+            <a href="https://fieldlingo.jothable.online">Fieldlingo ↗</a>
+          </div>
         </footer>
       )}
     </div>

@@ -694,3 +694,8 @@ textarea:focus-visible {
 }
 .zoom .regions-toggle[aria-pressed="true"] { background: #dcebd8; }
 .app[data-theme="dark"] .zoom .regions-toggle[aria-pressed="true"] { background: #355644; }
+
+footer { flex-wrap: wrap; }
+.related-sites { display: flex; gap: 18px; margin-inline-start: auto; }
+.related-sites a { color: var(--ink, #305942); font-weight: 600; text-underline-offset: 4px; }
+.app[data-theme="dark"] .related-sites a { color: #d7edda; }
