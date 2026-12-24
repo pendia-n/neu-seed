@@ -1,4 +1,10 @@
 interface AppEnv {
+  ACCOUNTS: {
+    available(name:string):Promise<boolean>;
+    register(name:string,password:string,recovery:{hash:string|null,salt:string|null}):Promise<{id?:number,error?:string}>;
+    authenticate(name:string,password:string,marker:string):Promise<boolean>;
+    recoverNeu(id:string,password:string,proof:string):Promise<boolean>;
+  };
   DB: D1Database;
   IMAGES: R2Bucket;
   JWT_SECRET: string;
@@ -227,6 +233,29 @@ export default {
     )
       return reply({ error: "Invalid origin" }, 403);
     try {
+      if (
+        (path === "/api/auth/login" ||
+          path === "/api/auth/reset" ||
+          path === "/api/auth/register" || path === "/api/auth/available") &&
+        request.method === "POST"
+      ) {
+        const ip = request.headers.get("CF-Connecting-IP") || "local";
+        const now = Date.now();
+        const attempt = await env.DB.prepare(
+          "INSERT INTO auth_attempts (key,attempts,window_start) VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN window_start<? THEN 1 ELSE attempts+1 END,window_start=CASE WHEN window_start<? THEN excluded.window_start ELSE window_start END RETURNING attempts",
+        )
+          .bind(path.endsWith("/available") ? "lookup:"+ip : ip, now, now - 900000, now - 900000)
+          .first<{ attempts: number }>();
+        if ((attempt?.attempts || 0) > 25)
+          return reply(
+            { error: "Too many attempts. Please try again later." },
+            429,
+          );
+      }
+      if(path==="/api/auth/available" && request.method==="POST"){
+        const {username}=await request.json() as {username:string};
+        return reply({available:await env.ACCOUNTS.available(username.trim())});
+      }
       if (path === "/api/auth/register" && request.method === "POST") {
         const body = (await request.json()) as {
           username: string;
@@ -235,15 +264,15 @@ export default {
         };
         const username = body.username?.trim();
         if (
-          !/^[a-zA-Z0-9_]{3,32}$/.test(username || "") ||
+          !/^[a-zA-Z0-9_]{3,24}$/.test(username || "") ||
           !body.password ||
-          body.password.length < 10 ||
-          body.password.length > 256
+          Array.from(body.password).length < 6 || !/[0-9]/.test(body.password) ||
+          encoder.encode(body.password).length > 72
         )
           return reply(
             {
               error:
-                "Use a 3–32 character username and a password of at least 10 characters.",
+                "Use a 3–24 character username and a password of at least 6 characters including a digit (max 72 bytes).",
             },
             400,
           );
@@ -252,50 +281,16 @@ export default {
             { error: "Recovery code must have at least 12 characters." },
             400,
           );
-        const id = crypto.randomUUID(),
-          salt = crypto.randomUUID(),
-          rs = body.recovery ? crypto.randomUUID() : null;
-        const passwordHash = await hashPassword(body.password, salt),
-          recoveryHash = rs ? await hashPassword(body.recovery!, rs) : null;
-        try {
-          await env.DB.prepare(
-            "INSERT INTO users (id,username,password_hash,password_salt,recovery_hash,recovery_salt,created_at) VALUES (?,?,?,?,?,?,?)",
-          )
-            .bind(
-              id,
-              username,
-              passwordHash,
-              salt,
-              recoveryHash,
-              rs,
-              Date.now(),
-            )
-            .run();
-        } catch {
-          return reply({ error: "Username is unavailable." }, 409);
-        }
+        const rs=body.recovery?crypto.randomUUID():null;
+        const hash=rs?await hashPassword(body.recovery!,rs):null;
+        const account=await env.ACCOUNTS.register(username!,body.password,{hash,salt:rs});
+        if(!account.id)return reply({error:account.error},409);
+        const row=await env.DB.prepare("SELECT id FROM users WHERE password_salt=? AND username=?").bind("j:"+account.id,username).first<{id:string}>();
+        if(!row)return reply({error:"Please retry sign-in."},503);
+        const id=row.id;
         return reply({ username }, 200, {
           "Set-Cookie": `session=${await token(id, env.JWT_SECRET)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`,
         });
-      }
-      if (
-        (path === "/api/auth/login" ||
-          path === "/api/auth/reset" ||
-          path === "/api/auth/register") &&
-        request.method === "POST"
-      ) {
-        const ip = request.headers.get("CF-Connecting-IP") || "local";
-        const now = Date.now();
-        const attempt = await env.DB.prepare(
-          "INSERT INTO auth_attempts (key,attempts,window_start) VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN window_start<? THEN 1 ELSE attempts+1 END,window_start=CASE WHEN window_start<? THEN excluded.window_start ELSE window_start END RETURNING attempts",
-        )
-          .bind(ip, now, now - 900000, now - 900000)
-          .first<{ attempts: number }>();
-        if ((attempt?.attempts || 0) > 25)
-          return reply(
-            { error: "Too many attempts. Please try again later." },
-            429,
-          );
       }
       if (path === "/api/auth/login" && request.method === "POST") {
         const body = (await request.json()) as {
@@ -315,8 +310,9 @@ export default {
           }>();
         if (
           !user ||
-          (await hashPassword(body.password || "", user.password_salt)) !==
-            user.password_hash
+          (user.password_salt.startsWith("j:")
+            ? !await env.ACCOUNTS.authenticate(user.username,body.password,user.password_salt)
+            : await hashPassword(body.password || "", user.password_salt) !== user.password_hash)
         )
           return reply({ error: "Incorrect username or password." }, 401);
         return reply({ username: user.username }, 200, {
@@ -335,6 +331,7 @@ export default {
           .bind(body.username?.trim())
           .first<{
             id: string;
+            password_salt:string;
             recovery_hash: string;
             recovery_salt: string;
           }>();
@@ -346,13 +343,17 @@ export default {
           return reply({ error: "Invalid username or recovery code." }, 400);
         if (
           !body.password ||
-          body.password.length < 10 ||
-          body.password.length > 256
+          Array.from(body.password).length < 6 || !/[0-9]/.test(body.password) ||
+          encoder.encode(body.password).length > 72
         )
           return reply(
-            { error: "Password must be at least 10 characters." },
+            { error: "Password must be at least 6 characters including a digit (max 72 bytes)." },
             400,
           );
+        if(user.password_salt.startsWith("j:")){
+          const ok=await env.ACCOUNTS.recoverNeu(user.id,body.password,user.recovery_hash);
+          return ok?reply({ok:true}):reply({error:"Unable to reset."},400);
+        }
         const salt = crypto.randomUUID();
         await env.DB.prepare(
           "UPDATE users SET password_hash=?,password_salt=?,session_version=session_version+1 WHERE id=?",

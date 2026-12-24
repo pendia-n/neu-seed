@@ -41,6 +41,14 @@ function App() {
   const [text, setText] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [hint,setHint]=useState("");
+  useEffect(()=>{
+    setHint("");
+    if(!username.trim())return;
+    const c=new AbortController();
+    const t=setTimeout(()=>fetch("/api/auth/available",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username}),signal:c.signal}).then(r=>r.ok?r.json():Promise.reject()).then(d=>setHint(d.available?"Available":"Registered")).catch(()=>{}),450);
+    return ()=>{clearTimeout(t);c.abort()};
+  },[username]);
   const [signup, setSignup] = useState(window.location.pathname === "/signup");
   const [message, setMessage] = useState("");
   const [authReady, setAuthReady] = useState(false);
@@ -401,7 +409,7 @@ function App() {
           <h1>{signup ? "Plant your first garden." : "Welcome back."}</h1>
           <p>
             {signup
-              ? "Create an account to keep your ideas close."
+              ? "Signing up creates accounts on Neu, Jothable and Fieldlingo with the same username and password. Paid plans are separate."
               : "Sign in to return to your thoughts."}
           </p>
           <form
@@ -441,8 +449,8 @@ function App() {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 required
-                autoComplete="username"
-              />
+                autoComplete="username" pattern={signup?"[A-Za-z0-9_]{3,24}":undefined}
+              /><small aria-live="polite">{signup?hint:hint==="Available"?"Username not found":hint}</small>
             </label>
             <label>
               Password
@@ -454,6 +462,7 @@ function App() {
                 autoComplete={signup ? "new-password" : "current-password"}
               />
             </label>
+            {(signup || reset) && <small>{password.length>=12 && /[0-9]/.test(password)?"Longer password":"Use 6+ characters including a digit. Longer is safer."}</small>}
             {(signup || reset) && (
               <label>
                 Recovery code {signup && "(optional)"}
