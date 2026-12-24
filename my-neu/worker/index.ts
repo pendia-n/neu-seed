@@ -1,5 +1,8 @@
+import {offer,lifetime} from './handoff.js';
 interface AppEnv {
   ACCOUNTS: {
+    issue(marker:string,target:string):Promise<string|null>;
+    redeem(code:string,target:string):Promise<{id:number,username:string}|null>;
     available(name:string):Promise<boolean>;
     register(name:string,password:string,recovery:{hash:string|null,salt:string|null}):Promise<{id?:number,error?:string}>;
     authenticate(name:string,password:string,marker:string):Promise<boolean>;
@@ -36,7 +39,7 @@ async function token(id: string, secret: string, version = 0) {
   const body = encode({
     sub: id,
     version,
-    exp: Math.floor(Date.now() / 1000) + 604800,
+    exp: Math.floor(Date.now() / 1000) + lifetime(),
   });
   const value = encode({ alg: "HS256", typ: "JWT" }) + "." + body;
   return value + "." + (await signature(value, secret));
@@ -127,6 +130,11 @@ export default {
   async fetch(request: Request, env: AppEnv) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if(path==="/api/auth/offer")return offer(request,async()=>{
+      const session=await identity(request,env.JWT_SECRET);
+      if(!session)return null;
+      return env.DB.prepare("SELECT username,password_salt AS marker FROM users WHERE id=? AND session_version=?").bind(session.sub,session.version).first<{username:string,marker:string}>();
+    },(marker,target)=>env.ACCOUNTS.issue(marker,target));
     if (!path.startsWith("/api/"))
       return new Response("Not found", { status: 404 });
     if (path === "/api/soundtrack" && (request.method === "GET" || request.method === "HEAD"))
@@ -252,6 +260,14 @@ export default {
             429,
           );
       }
+      if(path==="/api/auth/continue" && request.method==="POST"){
+        const {code}=await request.json() as {code:string};
+        const linked=await env.ACCOUNTS.redeem(code,url.origin);
+        if(!linked)return reply({error:"Expired sign-in."},401);
+        const row=await env.DB.prepare("SELECT id,username,session_version FROM users WHERE username=? AND password_salt=?").bind(linked.username,"j:"+linked.id).first<{id:string,username:string,session_version:number}>();
+        if(!row)return reply({error:"Account not linked."},403);
+        return reply({username:row.username},200,{"Set-Cookie":`session=${await token(row.id,env.JWT_SECRET,row.session_version)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${lifetime()}`});
+      }
       if(path==="/api/auth/available" && request.method==="POST"){
         const {username}=await request.json() as {username:string};
         return reply({available:await env.ACCOUNTS.available(username.trim())});
@@ -289,7 +305,7 @@ export default {
         if(!row)return reply({error:"Please retry sign-in."},503);
         const id=row.id;
         return reply({ username }, 200, {
-          "Set-Cookie": `session=${await token(id, env.JWT_SECRET)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`,
+          "Set-Cookie": `session=${await token(id, env.JWT_SECRET)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${lifetime()}`,
         });
       }
       if (path === "/api/auth/login" && request.method === "POST") {
@@ -316,7 +332,7 @@ export default {
         )
           return reply({ error: "Incorrect username or password." }, 401);
         return reply({ username: user.username }, 200, {
-          "Set-Cookie": `session=${await token(user.id, env.JWT_SECRET, user.session_version)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`,
+          "Set-Cookie": `session=${await token(user.id, env.JWT_SECRET, user.session_version)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${lifetime()}`,
         });
       }
       if (path === "/api/auth/reset" && request.method === "POST") {

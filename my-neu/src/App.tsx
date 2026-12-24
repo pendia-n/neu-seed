@@ -1,3 +1,4 @@
+import {AccountChoices} from './AccountChoices';
 import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import { boardRegions } from "./boardRegions";
@@ -405,6 +406,7 @@ function App() {
       )}
       {page === "auth" && (
         <main className="narrow">
+          {!signup && !reset && <AccountChoices/>}
           <span className="eyebrow">YOUR GARDEN AWAITS</span>
           <h1>{signup ? "Plant your first garden." : "Welcome back."}</h1>
           <p>
