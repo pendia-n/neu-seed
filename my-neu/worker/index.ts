@@ -3,6 +3,7 @@ interface AppEnv {
   ACCOUNTS: {
     issue(marker:string,target:string):Promise<string|null>;
     redeem(code:string,target:string):Promise<{id:number,username:string}|null>;
+    provisionNeu(name:string,pwd:string):Promise<number|null>;
     available(name:string):Promise<boolean>;
     register(name:string,password:string,recovery:{hash:string|null,salt:string|null}):Promise<{id?:number,error?:string}>;
     authenticate(name:string,password:string,marker:string):Promise<boolean>;
@@ -133,7 +134,7 @@ export default {
     if(path==="/api/auth/offer")return offer(request,async()=>{
       const session=await identity(request,env.JWT_SECRET);
       if(!session)return null;
-      return env.DB.prepare("SELECT username,password_salt AS marker FROM users WHERE id=? AND session_version=?").bind(session.sub,session.version).first<{username:string,marker:string}>();
+      return env.DB.prepare("SELECT CASE WHEN username LIKE '@shared:%' THEN substr(username,9) ELSE username END AS username,password_salt AS marker FROM users WHERE id=? AND session_version=?").bind(session.sub,session.version).first<{username:string,marker:string}>();
     },(marker,target)=>env.ACCOUNTS.issue(marker,target));
     if (!path.startsWith("/api/"))
       return new Response("Not found", { status: 404 });
@@ -264,9 +265,9 @@ export default {
         const {code}=await request.json() as {code:string};
         const linked=await env.ACCOUNTS.redeem(code,url.origin);
         if(!linked)return reply({error:"Expired sign-in."},401);
-        const row=await env.DB.prepare("SELECT id,username,session_version FROM users WHERE username=? AND password_salt=?").bind(linked.username,"j:"+linked.id).first<{id:string,username:string,session_version:number}>();
+        const row=await env.DB.prepare("SELECT id,username,session_version FROM users WHERE username IN (?,?) AND password_salt=?").bind(linked.username,"@shared:"+linked.username,"j:"+linked.id).first<{id:string,username:string,session_version:number}>();
         if(!row)return reply({error:"Account not linked."},403);
-        return reply({username:row.username},200,{"Set-Cookie":`session=${await token(row.id,env.JWT_SECRET,row.session_version)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${lifetime()}`});
+        return reply({username:linked.username},200,{"Set-Cookie":`session=${await token(row.id,env.JWT_SECRET,row.session_version)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${lifetime()}`});
       }
       if(path==="/api/auth/available" && request.method==="POST"){
         const {username}=await request.json() as {username:string};
@@ -313,25 +314,24 @@ export default {
           username: string;
           password: string;
         };
-        const user = await env.DB.prepare(
-          "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
-        )
-          .bind(body.username?.trim())
-          .first<{
-            id: string;
-            username: string;
-            password_hash: string;
-            password_salt: string;
-            session_version: number;
-          }>();
-        if (
-          !user ||
-          (user.password_salt.startsWith("j:")
-            ? !await env.ACCOUNTS.authenticate(user.username,body.password,user.password_salt)
-            : await hashPassword(body.password || "", user.password_salt) !== user.password_hash)
-        )
-          return reply({ error: "Incorrect username or password." }, 401);
-        return reply({ username: user.username }, 200, {
+        const name=typeof body.username==="string"?body.username.trim():"";
+        const invalid=()=>reply({error:"Incorrect username or password."},401);
+        if(!name || name.startsWith("@") || typeof body.password!=="string" || !body.password)return invalid();
+        type Profile={id:string;username:string;password_hash:string;password_salt:string;session_version:number};
+        const find=(key:string)=>env.DB.prepare("SELECT id,username,password_hash,password_salt,session_version FROM users WHERE username=? COLLATE NOCASE").bind(key).first<Profile>();
+        const local=await find(name);
+        let user=local;
+        if(local?.password_salt.startsWith("j:")){
+          if(!await env.ACCOUNTS.authenticate(name,body.password,local.password_salt))return invalid();
+        }else if(!local || await hashPassword(body.password,local.password_salt)!==local.password_hash){
+          // A legacy profile is never reused as proof of ownership of a shared account.
+          const uid=await env.ACCOUNTS.provisionNeu(name,body.password);
+          if(!uid)return invalid();
+          user=await find(local?"@shared:"+name:name);
+          if(user?.password_salt!=="j:"+uid)return invalid();
+        }
+        if(!user)return invalid();
+        return reply({ username: user.username.replace(/^@shared:/,"") }, 200, {
           "Set-Cookie": `session=${await token(user.id, env.JWT_SECRET, user.session_version)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${lifetime()}`,
         });
       }
@@ -409,7 +409,7 @@ export default {
       );
       if (path === "/api/me") {
         const user = await env.DB.prepare(
-          "SELECT username FROM users WHERE id=?",
+          "SELECT CASE WHEN username LIKE '@shared:%' THEN substr(username,9) ELSE username END AS username FROM users WHERE id=?",
         )
           .bind(userId)
           .first();
