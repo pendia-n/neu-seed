@@ -1,0 +1,82 @@
+.app.shared {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+}
+.shared .sharebar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 4%;
+  border-bottom: 1px solid #849d893b;
+  font-size: 14px;
+}
+.shared .sharebar h1 {
+  font-size: clamp(24px, 4vw, 36px);
+  margin: 0 auto 0 0;
+  overflow-wrap: anywhere;
+  max-height: 2.4em;
+  overflow: auto;
+}
+.shared .brand {
+  margin-right: auto;
+  text-decoration: none;
+}
+.shared .sharebar button {
+  padding: 9px 13px;
+}
+.shared .sharepane,
+.shared .sharelist {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+.shared .sharepane {
+  display: flex;
+  background-image: radial-gradient(#91ab926e 1px, transparent 1px);
+  background-size: 25px 25px;
+}
+.shared .seed {
+  touch-action: auto;
+  cursor: pointer;
+  height: 90px;
+  color: inherit;
+  text-align: left;
+}
+.shared .seed.dot {
+  height: 20px;
+}
+.shared .seed:focus-visible,
+.shared .seed:hover {
+  z-index: 2;
+  outline: 3px solid #a47730;
+}
+.shared .unlock,
+.shared .sharelist {
+  width: min(92%, 700px);
+  margin: 24px auto;
+}
+.shared .unlock input {
+  max-width: 100%;
+  margin: 12px;
+  padding: 12px;
+}
+.shared dialog {
+  margin: auto;
+  border: 0;
+  max-height: 80dvh;
+}
+.shared dialog::backdrop {
+  background: #122d25a6;
+}
+.shared p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  padding: 12px;
+}
+.shared .sharelist p {
+  border-bottom: 1px solid #8da98c66;
+}

@@ -29,18 +29,7 @@ const countEvent=(event:string)=>void fetch("/api/count?event="+event,{method:"P
 function App() {
   const guestSave=useRef<Board|null>(null);
   const [slots,setSlots]=useState<string[]>([]);
-  const [shared,setShared]=useState<Board|null>(null);
-  useEffect(()=>{const id=new URLSearchParams(location.search).get("garden");if(id)void (async()=>{
-    const url="/api/shared?id="+encodeURIComponent(id);
-    let r=await fetch(url);
-    while(r.status===401){
-      const body=prompt("Enter the board passphrase");
-      if(!body)return;
-      r=await fetch(url,{method:"POST",body});
-    }
-    if(!r.ok)throw Error();
-    setShared(await r.json())
-  })().catch(()=>alert("This garden link is unavailable."))},[]);
+
   const [path, setPath] = useState(() => window.location.pathname);
   const [page, setPage] = useState<Page>(() => pageForPath(window.location.pathname));
   const [board, setBoard] = useState<Board>(fresh);
@@ -302,7 +291,7 @@ function App() {
     };
   }, [drag, board, zoom, user]);
   const regions = page === "board" && showRegions ? boardRegions(board.seeds) : [];
-  if(shared)return <main className="content"><span>Shared garden · Read only</span><h1>{shared.name}</h1>{shared.seeds.map((s,i)=><p key={i} style={{whiteSpace:"pre-wrap"}}>{s.text}</p>)}</main>;
+
   const lines = board.seeds.flatMap((a, i) =>
     board.seeds
       .slice(i + 1)

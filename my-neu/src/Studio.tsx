@@ -388,7 +388,7 @@ export function Studio({
                     run(async () => {
                       if (
                         confirm(
-                          "Share all saved text with anyone holding the link for seven days? Images and private annotations are excluded.",
+                          "Share a read-only map of all saved text and seed positions for seven days? Images and private annotations are excluded.",
                         )
                       ) {
                         const pass=prompt("Optional passphrase (8–128 characters). Leave blank for link access.");
@@ -399,7 +399,7 @@ export function Studio({
                     })
                   }
                 >
-                  Share read-only text
+                  Share read-only map
                 </button>
                 <button onClick={()=>run(async()=>{if(confirm("Disable every shared link for this board?")){await post({revoke:true});msg("All links disabled.")}})}>Revoke all links</button>
               </>

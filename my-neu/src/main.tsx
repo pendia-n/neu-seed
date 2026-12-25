@@ -2,10 +2,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App.tsx";
+import { SharedGarden } from "./SharedGarden";
+const link = new URLSearchParams(location.search).get("garden");
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {link ? <SharedGarden link={link}/> : <App />}
   </StrictMode>,
 );
 
