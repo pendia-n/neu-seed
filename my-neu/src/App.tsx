@@ -68,6 +68,40 @@ function App() {
   const [reset, setReset] = useState(window.location.pathname === "/forgot-password");
   const [saveStatus, setSaveStatus] = useState("");
   const surface = useRef<HTMLDivElement>(null);
+  const [placement, setPlacement] = useState({ x: 0, y: 0 });
+  const gesture = useRef<{
+    id: number; x: number; y: number; origin: typeof pan; moved: boolean;
+  } | null>(null);
+  function plantAt(clientX?: number, clientY?: number) {
+    const rect = surface.current?.getBoundingClientRect();
+    if (!rect) return;
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    const x = ((clientX ?? rect.left + rect.width / 2) - rect.left - pan.x) / zoom - 80;
+    const y = ((clientY ?? (top + bottom) / 2) - rect.top - pan.y) / zoom - 45;
+    let point = { x, y };
+    if (clientX === undefined) {
+      // Try nearby visible positions first, even on a large board.
+      const candidates = [{x,y}];
+      for (let i = 1; i <= 3; i++) {
+        for (let dx = -i; dx <= i; dx++) {
+          for (let dy = -i; dy <= i; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== i) continue;
+            if ((Math.abs(dx) * 180 + 80) * zoom > rect.width / 2 ||
+                (Math.abs(dy) * 170 + 80) * zoom > (bottom - top) / 2) continue;
+            candidates.push({x:x + dx * 180, y:y + dy * 170});
+          }
+        }
+      }
+      point = candidates.find(p => board.seeds.every(s =>
+        Math.abs(p.x - s.x) >= 170 || Math.abs(p.y - s.y) >= 160
+      )) ?? {x:x + 24, y:y + 24};
+    }
+    setPlacement(point);
+    setEditing(null);
+    setText("");
+    setAdding(true);
+  }
   const pinch = useRef<{ distance: number; zoom: number } | null>(null);
   const revisions = useRef<Record<string, number>>({});
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
@@ -203,8 +237,7 @@ function App() {
           {
             id: crypto.randomUUID(),
             text: text.trim(),
-            x: (140 - pan.x) / zoom + board.seeds.length * 30,
-            y: (130 - pan.y) / zoom + board.seeds.length * 30,
+            ...placement,
           },
         ];
     update({ ...board, seeds });
@@ -549,7 +582,7 @@ function App() {
               />
               {user && <small>{saveStatus}</small>}
             </div>
-            <button className="primary" onClick={() => setAdding(true)}>
+            <button className="primary" onClick={() => plantAt()}>
               + Plant a thought
             </button>
           </div>
@@ -558,6 +591,7 @@ function App() {
             ref={surface}
             onTouchStart={(e) => {
               if (e.touches.length === 2) {
+                gesture.current = null;
                 setDrag(null);
                 pinch.current = {
                   distance: Math.hypot(
@@ -589,20 +623,27 @@ function App() {
               pinch.current = null;
             }}
             onPointerDown={(e) => {
-              if (e.target === e.currentTarget) {
-                const start = { x: e.clientX, y: e.clientY, pan };
-                const move = (v: PointerEvent) =>
-                  setPan({
-                    x: start.pan.x + v.clientX - start.x,
-                    y: start.pan.y + v.clientY - start.y,
-                  });
-                const end = () => {
-                  window.removeEventListener("pointermove", move);
-                  window.removeEventListener("pointerup", end);
-                };
-                window.addEventListener("pointermove", move);
-                window.addEventListener("pointerup", end);
-              }
+              if (!e.isPrimary || e.button !== 0 || e.target !== e.currentTarget) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              gesture.current = {id:e.pointerId,x:e.clientX,y:e.clientY,origin:pan,moved:false};
+            }}
+            onPointerMove={(e) => {
+              const start = gesture.current;
+              if (!start || start.id !== e.pointerId) return;
+              const dx = e.clientX - start.x, dy = e.clientY - start.y;
+              if (!start.moved && Math.hypot(dx, dy) < 7) return;
+              start.moved = true;
+              setPan({ x: start.origin.x + dx, y: start.origin.y + dy });
+            }}
+            onLostPointerCapture={(e) => {
+              if (gesture.current?.id === e.pointerId) gesture.current = null;
+            }}
+            onPointerUp={(e) => {
+              const start = gesture.current;
+              if (!start || start.id !== e.pointerId) return;
+              gesture.current = null;
+              if (!start.moved && Math.hypot(e.clientX-start.x,e.clientY-start.y)<7)
+                plantAt(start.x,start.y);
             }}
           >
             <div
@@ -685,10 +726,10 @@ function App() {
                 <span>✳</span>
                 <h2>A little room to begin.</h2>
                 <p>
-                  Plant a thought, then move it close to another to connect
-                  them.
+                  Tap anywhere on the board to plant a thought. Drag the
+                  background to move around.
                 </p>
-                <button className="secondary" onClick={() => setAdding(true)}>
+                <button className="secondary" onClick={() => plantAt()}>
                   Plant your first thought
                 </button>
               </div>
@@ -840,8 +881,7 @@ function App() {
                             id: crypto.randomUUID(),
                             text: file.name,
                             image: data.key,
-                            x: (140 - pan.x) / zoom,
-                            y: (130 - pan.y) / zoom,
+                            ...placement,
                           },
                         ],
                       });
