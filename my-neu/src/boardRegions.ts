@@ -61,6 +61,6 @@ export function boardRegions(seeds: SeedPosition[]) {
       { x: x - 6, y: y - 6 }, { x: x + 166, y: y - 6 },
       { x: x + 166, y: y + 96 }, { x: x - 6, y: y + 96 },
     ]));
-    return { id, color: palette[hash % palette.length], points: points.map(({ x, y }) => `${x},${y}`).join(" ") };
+    return { id, members:group.map(s=>s.id), color: palette[hash % palette.length], points: points.map(({ x, y }) => `${x},${y}`).join(" ") };
   });
 }

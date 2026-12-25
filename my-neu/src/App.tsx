@@ -6,8 +6,9 @@ import { SeedText } from "./SeedText";
 import { Soundtrack } from "./Soundtrack";
 import { CommunityBanner } from "./CommunityBanner";
 
-type Seed = { id: string; text: string; x: number; y: number; image?: string };
-type Board = { id: string; name: string; seeds: Seed[]; revision?: number };
+import {Studio,type Details} from "./Studio";
+export type Seed = { id: string; text: string; x: number; y: number; image?: string };
+export type Board = { frozen?:boolean;versions?:{id:string;label:string;stamp:number}[];details?:Details; id: string; name: string; seeds: Seed[]; revision?: number };
 type BoardSummary = { id: string; name: string; seed_count: number; revision?: number };
 type Page = "home" | "auth" | "boards" | "board" | "pricing" | "account" | "not-found";
 function pageForPath(path: string): Page {
@@ -24,7 +25,22 @@ const fresh = (): Board => ({
   name: "My garden",
   seeds: [],
 });
+const countEvent=(event:string)=>void fetch("/api/count?event="+event,{method:"POST"}).catch(()=>{});
 function App() {
+  const guestSave=useRef<Board|null>(null);
+  const [slots,setSlots]=useState<string[]>([]);
+  const [shared,setShared]=useState<Board|null>(null);
+  useEffect(()=>{const id=new URLSearchParams(location.search).get("garden");if(id)void (async()=>{
+    const url="/api/shared?id="+encodeURIComponent(id);
+    let r=await fetch(url);
+    while(r.status===401){
+      const body=prompt("Enter the board passphrase");
+      if(!body)return;
+      r=await fetch(url,{method:"POST",body});
+    }
+    if(!r.ok)throw Error();
+    setShared(await r.json())
+  })().catch(()=>alert("This garden link is unavailable."))},[]);
   const [path, setPath] = useState(() => window.location.pathname);
   const [page, setPage] = useState<Page>(() => pageForPath(window.location.pathname));
   const [board, setBoard] = useState<Board>(fresh);
@@ -67,12 +83,17 @@ function App() {
   const [recovery, setRecovery] = useState("");
   const [reset, setReset] = useState(window.location.pathname === "/forgot-password");
   const [saveStatus, setSaveStatus] = useState("");
+  const limit=paid?1000:user?11:10;
+  const full=board.seeds.length>=limit;
+  function keepGuest(){guestSave.current=board;navigate("/signup")}
   const surface = useRef<HTMLDivElement>(null);
   const [placement, setPlacement] = useState({ x: 0, y: 0 });
   const gesture = useRef<{
     id: number; x: number; y: number; origin: typeof pan; moved: boolean;
   } | null>(null);
   function plantAt(clientX?: number, clientY?: number) {
+    if(board.frozen)return;
+    if(full){if(!user)keepGuest();else navigate(paid?"/boards":"/pricing");return}
     const rect = surface.current?.getBoundingClientRect();
     if (!rect) return;
     const top = Math.max(0, rect.top);
@@ -113,8 +134,9 @@ function App() {
     setSignup(path === "/signup");
     setReset(path === "/forgot-password");
   };
-  const startCheckout = async (term: "year" | "two-year") => {
+  const startCheckout = async (term: "month" | "year" | "two-year") => {
     try {
+      countEvent("checkout");
       const result = await api("checkout", {
         method: "POST",
         body: JSON.stringify({ term }),
@@ -144,7 +166,7 @@ function App() {
     try {
       const result = await api("boards/" + b.id);
       revisions.current[b.id] = result.revision;
-      setBoard(result);
+      setPan({x:0,y:0});setZoom(1);setBoard(result);
       navigate("/boards/" + b.id);
     } catch (error) {
       setMessage((error as Error).message);
@@ -158,16 +180,17 @@ function App() {
       setSignup(path === "/signup");
       setReset(path === "/forgot-password");
       if (path === "/guest") {
-        setBoard(fresh());
+        setBoard(guestSave.current||fresh());
       }
     };
     window.addEventListener("popstate", syncLocation);
     api("me")
       .then(async (data) => {
         setUser(data.username);
+        countEvent("return");
         setPaid(Boolean(data.paid));
         const path = window.location.pathname;
-        if (path === "/") navigate("/boards", true);
+        if (path === "/" && !new URLSearchParams(location.search).has("garden")) navigate("/boards", true);
         else if (path === "/guest") navigate("/boards", true);
         else if (path === "/login" || path === "/signup") navigate("/boards", true);
         setBoards(await api("boards").catch(() => []));
@@ -200,12 +223,15 @@ function App() {
         .then((savedBoard) => {
           revisions.current[id] = savedBoard.revision;
           setBoard(savedBoard);
+          const match=savedBoard.seeds.find((s:Seed)=>s.id===new URLSearchParams(location.search).get("seed"));
+          if(match){setZoom(1);setPan({x:window.innerWidth/2-match.x-80,y:200-match.y})}
         })
         .catch(() => navigate("/boards", true));
     }
   }, [user, path, board.id]);
   useEffect(() => {
-    if (!user || page !== "board" || drag) return;
+    if (!user || page !== "board" || drag || board.frozen || path!=="/boards/"+board.id) return;
+    setSaveStatus("Pending…");
     const timer = setTimeout(() => {
       setSaveStatus("Saving…");
       saveQueue.current = saveQueue.current.then(async () => {
@@ -227,7 +253,8 @@ function App() {
     return () => clearTimeout(timer);
   }, [board, user, page, drag]);
   const add = () => {
-    if (!text.trim()) return;
+    if (!text.trim() || board.frozen || (!editing&&full)) return;
+    if(!editing){const event=({1:"first",10:"ten",11:"eleven"} as Record<number,string>)[board.seeds.length+1];if(event)countEvent(event)}
     const seeds = editing
       ? board.seeds.map((s) =>
           s.id === editing ? { ...s, text: text.trim() } : s,
@@ -275,6 +302,7 @@ function App() {
     };
   }, [drag, board, zoom, user]);
   const regions = page === "board" && showRegions ? boardRegions(board.seeds) : [];
+  if(shared)return <main className="content"><span>Shared garden · Read only</span><h1>{shared.name}</h1>{shared.seeds.map((s,i)=><p key={i} style={{whiteSpace:"pre-wrap"}}>{s.text}</p>)}</main>;
   const lines = board.seeds.flatMap((a, i) =>
     board.seeds
       .slice(i + 1)
@@ -385,7 +413,7 @@ function App() {
               <h2>Guest garden</h2>
               <div className="plan-price">Free</div>
               <ul>
-                <li>One temporary board</li>
+                <li>One temporary board · 10 seeds</li>
                 <li>Text seeds only</li>
                 <li>Ideas disappear when you leave</li>
               </ul>
@@ -400,7 +428,7 @@ function App() {
               <h2>Free account</h2>
               <div className="plan-price">$0</div>
               <ul>
-                <li>Up to 20 boards</li>
+                <li>2 boards · 11 seeds each</li>
                 <li>Text seeds</li>
                 <li>Boards saved to your account</li>
                 <li>No image seeds</li>
@@ -412,17 +440,21 @@ function App() {
             <article className="plan-card subscriber-card">
               <span className="eyebrow">MORE ROOM TO GROW</span>
               <h2>Subscriber</h2>
-              <div className="plan-price">From $88</div>
+              <div className="plan-price">From $9</div>
               <ul>
                 <li>Unlimited boards</li>
                 <li>Text and image seeds</li>
-                <li>Images up to 5 MB</li>
+                <li>Images up to 5 MB each</li>
+                <li>Search across gardens and link ideas</li>
+                <li>Save layouts, restore snapshots and share text</li>
+                <li>Export maps, printable PDFs and ZIP archives</li>
                 <li>Boards and images saved to your account</li>
               </ul>
               {paid ? (
                 <button className="primary" onClick={() => navigate("/account")}>Manage subscription</button>
               ) : (
                 <div className="price-actions">
+                  <button className="primary" onClick={() => user ? void startCheckout("month") : navigate("/signup")}>$9 / month</button>
                   <button className="primary" onClick={() => user ? void startCheckout("year") : navigate("/signup")}>
                     $88 / year
                   </button>
@@ -433,7 +465,7 @@ function App() {
               )}
             </article>
           </div>
-          <p className="billing-note">Your subscription renews every year or every two years, based on your choice. Cancel anytime from your account; paid features stay available through the end of the period you paid for. Payments are non-refundable, subject to applicable law.</p>
+          <p className="billing-note">Your subscription renews monthly, annually or every two years, based on your choice. Cancel anytime from your account; paid features stay available through the end of the period you paid for. Payments are non-refundable, subject to applicable law.</p>
           <p className="checkout-message" role="status">{message}</p>
         </main>
       )}
@@ -471,6 +503,14 @@ function App() {
                 setUser(data.username);
                 const me = await api("me");
                 setPaid(Boolean(me.paid));
+                if(signup)countEvent("registered");else guestSave.current=null;
+                if(signup&&guestSave.current){
+                  const saved=guestSave.current;
+                  await api("boards",{method:"POST",body:JSON.stringify({id:saved.id,name:saved.name})});
+                  const result=await api("boards/"+saved.id,{method:"PUT",body:JSON.stringify({...saved,revision:0})});
+                  revisions.current[saved.id]=result.revision;guestSave.current=null;
+                  setBoard(saved);setBoards(await api("boards"));navigate("/boards/"+saved.id,true);return;
+                }
                 setBoards(await api("boards"));
                 navigate("/boards", true);
               } catch (error) {
@@ -527,6 +567,7 @@ function App() {
       {page === "boards" && (
         <main className="content">
           <span className="eyebrow">YOUR SPACE TO THINK</span>
+          {!paid&&boards.length>2&&<details><summary>Choose two editable gardens</summary>{boards.map(b=><label key={b.id}><input type="checkbox" checked={slots.includes(b.id)} onChange={e=>setSlots(e.target.checked?[...slots,b.id]:slots.filter(id=>id!==b.id))}/>{b.name}</label>)}<button disabled={slots.length!==2} onClick={async()=>{await api("slots",{method:"POST",body:JSON.stringify({ids:slots})});setMessage("Editable gardens saved.")}}>Save selection</button></details>}
           <div className="row">
             <h1>My gardens</h1>
             <button
@@ -568,13 +609,18 @@ function App() {
       )}
       {page === "board" && (path !== "/guest" || (authReady && !user)) && (
         <main className="boardpage">
+          <div className="gardenTools"><small>{board.frozen?"Read only":board.seeds.length+" / "+limit+" seeds"}</small>
+          {!user&&<button onClick={keepGuest}>Save my garden</button>}
+          {user&&!paid&&full&&<button onClick={()=>navigate("/pricing")}>Subscribe to keep growing</button>}
+          <Studio visible={()=>{const el=surface.current;if(!el)return [];return board.seeds.filter(s=>{const x=s.x*zoom+pan.x,y=s.y*zoom+pan.y;return x<el.clientWidth&&y<el.clientHeight&&x+160*zoom>0&&y+90*zoom>0}).map(s=>s.id)}} key={board.id} {...{board,update,paid,user,boards,api,saveStatus}} focus={s=>{setPan({x:(surface.current?.clientWidth||360)/2-s.x-80,y:200-s.y});setZoom(1)}}/>
+          </div>
           <div className="boardbar">
             <div>
               <span className="eyebrow">
                 {user ? "YOUR GARDEN" : "TEMPORARY GUEST GARDEN"}
               </span>
               <input
-                className="boardname"
+                className="boardname" readOnly={board.frozen}
                 aria-label="Board name"
                 value={board.name}
                 maxLength={100}
@@ -582,7 +628,7 @@ function App() {
               />
               {user && <small>{saveStatus}</small>}
             </div>
-            <button className="primary" onClick={() => plantAt()}>
+            <button disabled={board.frozen} className="primary" onClick={() => plantAt()}>
               + Plant a thought
             </button>
           </div>
@@ -647,14 +693,15 @@ function App() {
             }}
           >
             <div
-              className="world"
+              className="world" inert={!!board.frozen}
               style={{
                 transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})`,
               }}
             >
               <svg className="connections" aria-hidden="true">
                 {regions.map((region) => (
-                  <polygon key={region.id} className="board-region" data-color={region.color} points={region.points} />
+                  <g key={region.id}><polygon className="board-region" data-color={region.color} points={region.points} />
+                  {board.details?.names?.[region.id]&&<text x={Number(region.points.split(",")[0])} y={Number(region.points.split(" ")[0].split(",")[1])-12} fill={theme==="dark"?"#dceedd":"#294832"}>{board.details.names[region.id]}</text>}</g>
                 ))}
                 {lines}
               </svg>
@@ -771,19 +818,20 @@ function App() {
             <p>
               {paid
                 ? "Your subscription is active. You can create unlimited boards and add image seeds."
-                : "Your free account includes up to 20 saved text boards. Subscribers can create unlimited boards and add image seeds."}
+                : "Your free account includes two saved text boards with 11 seeds each. Subscribers can create unlimited boards and add image seeds."}
             </p>
             <button className="textbutton" onClick={() => navigate("/pricing")}>Compare plans</button>
             {!paid && (
               <div className="actions">
                 {[
+                  ["month","$9 / month"],
                   ["year", "$88 / year"],
                   ["two-year", "$100 / two years"],
                 ].map(([term, label]) => (
                   <button
                     key={term}
                     className="primary"
-                    onClick={() => void startCheckout(term as "year" | "two-year")}
+                    onClick={() => void startCheckout(term as "month" | "year" | "two-year")}
                   >
                     {label}
                   </button>
@@ -907,12 +955,12 @@ function App() {
         </div>
       )}
       {page !== "board" && (
+        <aside style={{margin:"12px 5%",padding:"18px 24px",background:"#244a3b",borderRadius:20,color:"#fff9df"}}>Ready to turn your thoughts into a draft?　<a style={{color:"inherit"}} href="https://jothable.online">Write privately on Jothable ↗</a></aside>
+      )}
+      {page !== "board" && (
         <footer>
           <img src="/neu.svg" /> <span>myneu · A little space to think.</span>
-          <div className="related-sites">
-            <a href="https://jothable.online">Jothable ↗</a>
-            <a href="https://fieldlingo.jothable.online">Fieldlingo ↗</a>
-          </div>
+          <div className="related-sites"><a href="https://jothable.online">Jothable ↗</a></div>
         </footer>
       )}
     </div>

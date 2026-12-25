@@ -1,0 +1,43 @@
+.gardenTools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 5%;
+}
+.gardenTools button,
+.gardenStudio button:not(.close) {
+  background: #315940;
+  color: white;
+  border: 0;
+  border-radius: 18px;
+  padding: 8px 13px;
+  margin: 3px;
+}
+.gardenStudio button[aria-pressed="true"] {
+  background: #9e4f29;
+}
+.gardenStudio {
+  max-height: 86dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.gardenStudio details {
+  padding: 10px 0;
+  border-bottom: 1px solid #83947c66;
+}
+.gardenStudio summary {
+  cursor: pointer;
+  font-weight: bold;
+  margin: 8px 0;
+}
+.gardenStudio a {
+  color: inherit;
+}
+.gardenStudio button:disabled {
+  opacity: 0.5;
+}
+.gardenStudio input[type="checkbox"] {
+  width: auto;
+  margin-right: 8px;
+}

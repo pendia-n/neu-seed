@@ -131,6 +131,22 @@ export default {
   async fetch(request: Request, env: AppEnv) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if(path==="/api/shared" && ["GET","POST"].includes(request.method)){
+      const body=await env.DB.prepare("SELECT body FROM garden_shares WHERE id=? AND expires>?").bind(url.searchParams.get("id")||"",Date.now()).first<string>("body");
+      if(!body)return reply({error:"Link unavailable"},404);
+      const {lock,...garden}=JSON.parse(body);
+      if(lock){
+        const pass=request.method==="POST"?await request.text():"";
+        if(!pass||pass.length>128||await hashPassword(pass,url.searchParams.get("id")!)!==lock)return reply({error:"Passphrase required"},401);
+      }
+      return reply(garden,200,{"Cache-Control":"private, no-store"});
+    }
+    if(path==="/api/count"&&request.method==="POST"){
+      const event=url.searchParams.get("event");
+      if(!event||!["first","ten","eleven","checkout","registered","return"].includes(event))return reply({},400);
+      await env.DB.prepare("INSERT INTO garden_counts VALUES(date('now'),?,1) ON CONFLICT(day,event) DO UPDATE SET n=n+1").bind(event).run();
+      return reply({ok:true});
+    }
     if(path==="/api/auth/offer")return offer(request,async()=>{
       const session=await identity(request,env.JWT_SECRET);
       if(!session)return null;
@@ -422,7 +438,7 @@ export default {
           return reply({ error: "Subscriptions are not configured yet." }, 503);
         if (paid) return reply({ error: "Subscription already active." }, 409);
         const body = (await request.json()) as { term: string };
-        if (body.term !== "year" && body.term !== "two-year")
+        if (body.term !== "month" && body.term !== "year" && body.term !== "two-year")
           return reply({ error: "Invalid subscription" }, 400);
         const params = new URLSearchParams({
           mode: "subscription",
@@ -436,10 +452,10 @@ export default {
           "line_items[0][quantity]": "1",
           "line_items[0][price_data][currency]": "usd",
           "line_items[0][price_data][unit_amount]":
-            body.term === "year" ? "8800" : "10000",
-          "line_items[0][price_data][recurring][interval]": "year",
+            body.term === "month" ? "900" : body.term === "year" ? "8800" : "10000",
+          "line_items[0][price_data][recurring][interval]": body.term === "month" ? "month" : "year",
           "line_items[0][price_data][recurring][interval_count]":
-            body.term === "year" ? "1" : "2",
+            body.term === "two-year" ? "2" : "1",
           "line_items[0][price_data][product_data][name]": "myneu subscription",
         });
         const result = await fetch(
@@ -531,7 +547,7 @@ export default {
         if (!/^[a-f0-9-]{36}$/.test(body.id))
           return reply({ error: "Invalid board" }, 400);
         const result = await env.DB.prepare(
-          "INSERT INTO boards (id,owner_id,name,updated_at) SELECT ?,?,?,? WHERE ? OR (SELECT count(*) FROM boards WHERE owner_id=?)<20",
+          "INSERT INTO boards (id,owner_id,name,updated_at) SELECT ?,?,?,? WHERE ? OR (SELECT count(*) FROM boards WHERE owner_id=?)<2",
         )
           .bind(
             body.id,
@@ -544,12 +560,20 @@ export default {
           .run();
         if (!result.meta.changes)
           return reply(
-            { error: "Free accounts can create up to 20 boards." },
+            { error: "Free accounts can create up to 2 boards." },
             403,
           );
         return reply({ ok: true });
       }
-      const match = path.match(/^\/api\/boards\/([a-z0-9-]+)$/);
+      if(path==="/api/slots" && request.method==="POST"){
+          const {ids}=await request.json() as {ids:string[]};
+          if(!Array.isArray(ids)||ids.length!==2||new Set(ids).size!==2)return reply({error:"Choose two boards"},400);
+          const owned=await env.DB.prepare("SELECT count(*) n FROM boards WHERE owner_id=? AND id IN (?,?)").bind(userId,...ids).first<number>("n");
+          if(owned!==2)return reply({error:"Choose your own boards"},403);
+          await env.DB.prepare("INSERT INTO garden_slots VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET boards=excluded.boards").bind(userId,JSON.stringify(ids)).run();
+          return reply({ok:true});
+        }
+        const match = path.match(/^\/api\/boards\/([a-z0-9-]+)$/);
       if (match) {
         const board = await env.DB.prepare(
           "SELECT id,name,revision FROM boards WHERE id=? AND owner_id=?",
@@ -557,18 +581,39 @@ export default {
           .bind(match[1], userId)
           .first();
         if (!board) return reply({ error: "Board not found" }, 404);
-        if (request.method === "GET") {
+        const bid=match[1];
+          const frozen=!paid && !(await env.DB.prepare("SELECT id FROM boards WHERE owner_id=? ORDER BY CASE WHEN id IN (SELECT value FROM json_each(COALESCE((SELECT boards FROM garden_slots WHERE owner=?),'[]'))) THEN 0 ELSE 1 END,updated_at DESC,id LIMIT 2").bind(userId,userId).all<{id:string}>()).results.some(r=>r.id===bid);
+          const details=await env.DB.prepare("SELECT body FROM garden_details WHERE board=?").bind(bid).first<string>("body");
+          if (request.method === "GET") {
           const seeds = await env.DB.prepare(
             "SELECT id,text,x,y,image_key AS image FROM seeds WHERE board_id=?",
           )
             .bind(match[1])
             .all();
-          return reply({ ...board, seeds: seeds.results });
+          const versions=paid? (await env.DB.prepare("SELECT id,label,stamp FROM garden_versions WHERE board=? ORDER BY stamp DESC LIMIT 100").bind(bid).all()).results:[];
+          return reply({ ...board, frozen, versions, details:JSON.parse(details||"{}"), seeds: seeds.results });
         }
-        if (request.method === "PUT") {
+        if(request.method==="POST" && paid){
+            const b=await request.json() as {version?:string,label?:string,share?:boolean,pass?:string,revoke?:boolean};
+            if(b.revoke){await env.DB.prepare("DELETE FROM garden_shares WHERE board=?").bind(bid).run();return reply({ok:true})}
+            if(b.version){
+              const data=await env.DB.prepare("SELECT body FROM garden_versions WHERE board=? AND id=?").bind(bid,b.version).first<string>("body");
+              return data?reply(JSON.parse(data)):reply({error:"Missing snapshot"},404);
+            }
+            const seeds=(await env.DB.prepare("SELECT id,text,x,y,image_key AS image FROM seeds WHERE board_id=?").bind(bid).all()).results;
+            const id=crypto.randomUUID();
+            if(b.share){
+              if(b.pass && (typeof b.pass!=="string"||b.pass.length<8||b.pass.length>128))return reply({error:"Use 8–128 characters."},400);
+              await env.DB.prepare("INSERT INTO garden_shares VALUES(?,?,?,?)").bind(id,bid,Date.now()+604800000,JSON.stringify({lock:b.pass?await hashPassword(b.pass,id):null,name:board.name,seeds:seeds.map(({text,x,y})=>({text,x,y}))})).run();
+            }else await env.DB.prepare("INSERT INTO garden_versions VALUES(?,?,?,?,?)").bind(id,bid,Date.now(),String(b.label||"Snapshot").slice(0,100),JSON.stringify({seeds,details:JSON.parse(details||"{}")})).run();
+            return reply({id});
+          }
+          if (request.method === "PUT") {
+          if(frozen)return reply({error:"Read-only garden. Select two editable gardens."},403);
           const body = (await request.json()) as {
             name: string;
             revision: number;
+            details?:unknown;
             seeds: {
               id: string;
               text: string;
@@ -590,6 +635,13 @@ export default {
             )
           )
             return reply({ error: "Invalid board" }, 400);
+          if(!paid){
+            const old=(await env.DB.prepare("SELECT id,image_key FROM seeds WHERE board_id=?").bind(bid).all<{id:string,image_key:string|null}>()).results;
+            if(body.seeds.length>11 && body.seeds.some(s=>!old.some(o=>o.id===s.id)))return reply({error:"Free gardens allow 11 seeds."},403);
+            if(body.seeds.some(s=>s.image&&!old.some(o=>o.id===s.id&&o.image_key===s.image)))return reply({error:"Subscribe for images"},403);
+          }
+          const extra=JSON.stringify(body.details||{});
+          if(extra.length>200000)return reply({error:"Garden metadata too large"},400);
           const writeToken = crypto.randomUUID();
           const queries = [
             env.DB.prepare(
@@ -621,6 +673,8 @@ export default {
               ),
             ),
           ];
+          if(paid&&body.seeds.length)queries.push(env.DB.prepare("INSERT INTO garden_versions SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM boards WHERE id=? AND write_token=?) AND NOT EXISTS(SELECT 1 FROM garden_versions WHERE board=? AND stamp>?)").bind(crypto.randomUUID(),bid,Date.now(),"Automatic",JSON.stringify({seeds:body.seeds,details:body.details||{}}),bid,writeToken,bid,Date.now()-900000));
+          if(paid)queries.push(env.DB.prepare("INSERT OR REPLACE INTO garden_details SELECT ?,? WHERE EXISTS(SELECT 1 FROM boards WHERE id=? AND write_token=?)").bind(bid,extra,bid,writeToken));
           const result = await env.DB.batch(queries);
           if (!result[0].meta.changes)
             return reply(
